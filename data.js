@@ -82,6 +82,9 @@ function blocksOf(tab) {
       let t = el.table.tableRows.map(r => r.tableCells.map(c => clean(cellText(c))));
       while (t.length && t[0].every(x => !x)) t = t.slice(1);
       if (!t.length) continue;
+      // A first column that only numbers the rows (#, No., S.No) is not content.
+      const nums = t.slice(1).map(r => r[0]);
+      if (t[0].length > 2 && (/^(#|(s|sr|sl|q)?\.?\s*no\.?|number)$/i.test(t[0][0]) || (nums.length > 1 && nums.every(x => /^\d{1,2}[.)]?$/.test(x))))) t = t.map(r => r.slice(1));
       const keep = t[0].map((h, i) => i).filter(i => !/^(Record|Session|Mock|Candidate|Student|Interview) ID$/i.test(t[0][i]));
       t = t.map(r => keep.map(i => r[i] ?? '')).filter(r => !/^((Scheduled |Requested )?Interview|Candidate|Student) ID$/i.test(r[0]));
       if (t.length > 1) out.push(['t', ...t]);
@@ -108,6 +111,8 @@ function status(x) {
 // "40–45%" -> [40,45]; ignores numbers that are completion or mock scores.
 function pctOf(s) {
   const m = String(s || '').match(/(\d{1,3})(?:\.\d+)?\s*%?\s*(?:[–—-]|to)\s*(\d{1,3})(?:\.\d+)?\s*%/) || String(s || '').match(/(\d{1,3})(?:\.\d+)?\s*%/);
+  const o = !m && String(s || '').match(/(?<![\d.\/])(\d{1,2}(?:\.\d+)?)\s*(?:\/|out of)\s*(10|5)(?![\d%\/])/i);
+  if (o && +o[1] <= +o[2]) return [Math.round(o[1] / o[2] * 100)];
   if (!m) return null; const v = [+m[1], m[2] == null ? null : +m[2]].filter(x => x != null);
   return v.every(x => x <= 100) ? v : null;
 }
@@ -157,10 +162,11 @@ function readReport(tab) {
   const want = typeIn(r.round)[0]; let ch = [], mk = [], cov = null, ce = null;
   for (const b of B) {
     if (b[0] !== 't') continue; const H = b[1];
-    if (!/^(Preparation )?(Activity|Component)|^Preparation (Activity|Component)/i.test(H[0])) continue;
-    const ci = H.findIndex(h => /cover/i.test(h)), ei = H.findIndex((h, i) => i > 0 && /effective/i.test(h)); if (ci < 0 || ei < 0) continue;
+    const usual = /^(Preparation )?(Activity|Component)/i.test(H[0]), find = re => H.findIndex((h, i) => i > 0 && re.test(h) && !/mock score|completion|recorded score/i.test(h));
+    const ci = find(/cover/i); let ei = find(/effective/i); if (ei < 0) ei = find(/usefulness|helpfulness|rating|alignment score|match %|relevance/i);
+    if (usual ? ci < 0 || ei < 0 : ei < 0 || !b.slice(2).some(x => /chat/i.test(x[0])) || !b.slice(2).some(x => /mock/i.test(x[0]))) continue;
     for (const row of b.slice(2)) {
-      const n = row[0], c = pctOf(row[ci]), e = pctOf(row[ei]);
+      const n = row[0], c = (ci < 0 ? null : pctOf(row[ci])), e = pctOf(row[ei]);
       if (/combined|^overall/i.test(n)) { cov = c; ce = e; continue; }
       if (/recruiter|coding|system design|later|more (useful|effective)|contributed/i.test(n)) continue;
       const o = [c && mid(c), e && mid(e)];
@@ -178,6 +184,12 @@ function readReport(tab) {
   if (!r.eff && ce) r.eff = ce;
   if (!r.eff) for (const l of all) { const m = /overall (preparation )?effectiveness|overall effectiveness/i.test(l) && pctOf(l.slice(l.search(/overall (preparation )?effectiveness|overall effectiveness/i))); if (m) { r.eff = m; break; } }
 
+  if (!r.eff) for (const l of all) {
+    if (/mock (interview )?(score|performance)|completion|target|\/100/i.test(l)) continue;
+    const m = l.match(/(overall|combined|final|total)[^|:.]{0,60}(effective|alignment|match|readiness|coverage|rating|usefulness|preparation)[^|:.]{0,40}[|:–-]?/i), p = m && pctOf(l.slice(m.index));
+    if (p) { r.eff = p; break; }
+  }
+
   // Mock score: the row for this round if there is one, otherwise the score the report repeats most
   const cand = []; for (const l of all) if (/mock/i.test(l) && !/target|aim|at least|retake|\bto \d+[–-]\d+\+?\/100/i.test(l)) { const same_ = typeIn(l).includes(want); for (const m of l.matchAll(/(?<![\d.])(\d{1,3}(?:\.\d)?)(?:[–-](\d{1,3}))?\/100/g)) if (+m[1] <= 100) cand.push([m[2] ? [+m[1], +m[2]] : [+m[1]], same_]); }
   const ofType = cand.filter(x => x[1]); if (ofType.length) cand.splice(0, cand.length, ...ofType);
@@ -190,14 +202,21 @@ function readReport(tab) {
   r.b = !r.eff && (none.test(ref) || /transcript[^.]{0,80}(is|was|are)? ?(not available|unavailable|missing|not verified|has not been verified)/i.test(text)) ? 'n' : /closest (available |matching |role)|against (transcript )?#\d+ only|vs\.? #\d+\)/i.test(text) ? 'c' : 'm';
 
   // Topics, gaps, strongest and weakest areas
+  r.cm = []; // chat topic -> asked in the mock? y / p / n
   r.tp = []; r.gaps = []; r.cnt = {c: 0, p: 0, x: 0, u: 0};
   for (const b of B) {
     if (b[0] !== 't') continue; const H = b[1];
+    if (/^(scenario )?chat topic/i.test(H[0])) {
+      const k = H.findIndex(h => /in (the )?(ai )?mock/i.test(h));
+      if (k > 0) for (const row of b.slice(2)) { const v = /^part/i.test(row[k]) ? 'p' : /^yes/i.test(row[k]) ? 'y' : /^no\b/i.test(row[k]) ? 'n' : ''; if (v && row[0]) r.cm.push([row[0], v]); }
+      continue;
+    }
     const mi = H.length > 2 ? H.findIndex(h => /^(Match|Alignment|Classification)/i.test(h)) : -1;
     if (mi > 0 && !/Preparation Topic/i.test(H[0])) {
       const ev = H.map((h, i) => i).filter(i => i && i !== mi && /prepar|scenario|mock|coverage/i.test(H[i]) && !/^actual/i.test(H[i]));
+      const pi = H.findIndex(h => /^practi[cs]ed in/i.test(h)), given = x => pi < 0 ? '' : /^both|chat (and|&|\+) mock/i.test(x) ? 'B' : /^(scenario )?chat/i.test(x) ? 'C' : /^(ai )?mock/i.test(x) ? 'M' : /^(neither|none|not practi)/i.test(x) ? 'N' : '';
       b[0] = 'm'; b.splice(1, 0, mi);
-      for (const row of b.slice(3)) { const s = status(row[mi]); r.cnt[s]++; r.tp.push([row[0], sourceOf(ev.map(i => /mock/i.test(H[i]) && !/chat|scenario/i.test(H[i]) && row[i] ? 'Mock: ' + row[i] : row[i]).join(' ')), s]); row.push(s); }
+      for (const row of b.slice(3)) { const s = status(row[mi]); r.cnt[s]++; r.tp.push([row[0], given(row[pi]) || sourceOf(ev.map(i => /mock/i.test(H[i]) && !/chat|scenario/i.test(H[i]) && row[i] ? 'Mock: ' + row[i] : row[i]).join(' ')), s]); row.push(s); }
     } else if (/^(Identified )?Gap/i.test(H[0])) for (const row of b.slice(2)) r.gaps.push({g: row[0], m: row.length > 2 ? row[1] : '', f: row[row.length - 1]});
   }
   const under = re => { const i = B.findIndex(b => b[0] === 'h' && re.test(b[1])); if (i < 0) return ''; for (const b of B.slice(i + 1)) { if (b[0] === 'h') break; if (b[0] === 't') return b[2]?.[0] || ''; if (b[0] === 'l') return b[1].split(/[:.]/)[0]; } return ''; };
@@ -247,7 +266,7 @@ function build(sheetJson, docJson, docId) {
     if (!r.gaps.length) r.gaps = [{g: r.gap, m: '', f: ''}];
     r.gaps.forEach(g => G.push({rep: i, ...g, th: THEMES.map((t, k) => t[1].test(g.g + ' ' + g.m) ? k : -1).filter(k => k >= 0)}));
     const o = {id: i, ...base, link: `https://docs.google.com/document/d/${docId}/edit?tab=${r.id}`, tab: r.id};
-    if (alt) o.alt = 1; for (const k of ['eff', 'cov', 'b', 'mock', 'best', 'gap', 'v', 'cnt', 'ch', 'mk', 'tp', 'body', 'late', 'off', 'wrong']) o[k] = r[k]; R.push(o);
+    if (alt) o.alt = 1; for (const k of ['eff', 'cov', 'b', 'mock', 'best', 'gap', 'v', 'cnt', 'ch', 'mk', 'tp', 'cm', 'body', 'late', 'off', 'wrong']) o[k] = r[k]; R.push(o);
   });
   I.forEach(x => { if (x.rep == null && (x.done || x.by)) x.note = (x.note ? x.note + '. ' : '') + (x.done ? 'Marked done, but no matching report was found in the document.' : 'A reviewer is assigned, but no matching report was found in the document.'); delete x.link; delete x.done; });
   return {I, R, G};
