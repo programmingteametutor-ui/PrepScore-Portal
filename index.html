@@ -148,6 +148,8 @@ function keys(){const gt={};by={};R.forEach(r=>by[r.id]=r);G.forEach(g=>gt[g.rep
   I.forEach(x=>{const r=by[x.rep];x.k=[x.s,x.r,x.c,x.t,DOM[x.dom],x.by,x.tr,r?r.gap+' '+r.best+gt[r.id]:''].join(' ').toLowerCase()});R.forEach(r=>r.k=[r.s,r.r,r.c,r.t,DOM[r.dom],r.by,r.v,r.gap,r.best,gt[r.id]].join(' ').toLowerCase());
   [...I,...R].forEach(x=>{if(!TY.includes(x.t))TY.push(x.t)})}
 let parts={}; // each Doc as last read
+let big=new Set();try{big=new Set(JSON.parse(localStorage.getItem('portal-big')||'[]'))}catch{} // Docs that need reading in pieces
+const keep=()=>{try{localStorage.setItem('portal-big',JSON.stringify([...big]))}catch{}};
 async function ask(q){const res=await fetch(URL_,{method:'POST',body:JSON.stringify({key,...q}),headers:{'Content-Type':'text/plain;charset=utf-8'},cache:'no-store',redirect:'follow'});
   if(!res.ok)throw new Error('Google could not return the data (error '+res.status+').');const t=await res.text();try{return JSON.parse(t)}catch{throw new Error('The data service did not answer correctly. Check that its access is set to Anyone.')}}
 async function load(){
@@ -164,14 +166,27 @@ async function load(){
     if(j.doc)parts={one:{docId:j.docId,tabs:j.doc.tabs}}; // older script with a single Doc
     else{
       let done=0;const n=j.docs.length,ids=new Set(j.docs);Object.keys(parts).forEach(k=>ids.has(k)||delete parts[k]);
-      const one=async(id,i)=>{for(let t=0;t<2;t++){try{const d=await ask({doc:id,rev:parts[id]?.rev});if(d.error)throw 0;if(!d.same)parts[id]=d;done++;if(!I.length)gate('Loading your interviews…',`Read ${done} of ${n} report documents.`);return}catch{}}bad.push(i+1)};
+      const note=()=>{if(!I.length)gate('Loading your interviews…',`Read ${done} of ${n} report documents. Long ones can take a minute or two.`)};
+      const why=d=>d.error=='access'?'the script’s Google account cannot open it':'Google could not read it'+(d.detail?' ('+d.detail+')':'');
+      // A Doc too long for one request is read ten tabs at a time.
+      const pieces=async id=>{const l=await ask({doc:id,list:1,rev:parts[id]?.rev});if(l.error)throw new Error(why(l));if(l.same)return;if(!l.list)throw new Error('the Apps Script needs the newest version');
+        const g=[],got=[];for(let k=0;k<l.list.length;k+=10)g.push(l.list.slice(k,k+10));let next=0,miss=0;
+        const work=async()=>{while(next<g.length){const k=next++;for(let t=0;t<3;t++){try{const d=await ask({doc:id,tabs:g[k]});if(!d.tabs)throw 0;got[k]=d.tabs;break}catch{if(t==2)miss+=g[k].length}}}};
+        await Promise.all([work(),work(),work()]);if(!got.some(Boolean))throw new Error('Google could not read its tabs');
+        parts[id]={docId:id,rev:miss?'':l.rev,tabs:got.filter(Boolean).flat()};if(miss)bad.push([j.docs.indexOf(id)+1,`${miss} tabs were skipped and will be tried again`])};
+      const one=async(id,i)=>{try{
+          if(!big.has(id)){let d=null;try{d=await ask({doc:id,rev:parts[id]?.rev})}catch{}
+            if(d&&!d.error){if(!d.same)parts[id]=d;done++;return note()}
+            if(d?.error=='access')throw new Error(why(d))}
+          await pieces(id);big.add(id);keep();done++;note()
+        }catch(e){bad.push([i+1,e instanceof TypeError?'the connection dropped':e.message])}};
       await Promise.all(j.docs.map(one));
       parts=Object.fromEntries(j.docs.filter(k=>parts[k]).map(k=>[k,parts[k]]));
-      if(bad.length==n&&!I.length)throw new Error('None of the report documents could be read.')}
+      if(bad.length==n&&!I.length)throw new Error('None of the report documents could be read. Doc '+bad[0][0]+': '+bad[0][1]+'.')}
     last=Date.now();
     const t=JSON.stringify([j.sheet,parts]);
     if(t!==sig){const had=I.length,D=PortalData.build(j.sheet,Object.values(parts));sig=t;[I,R,G]=[D.I,D.R,D.G];keys();document.body.classList.add('in');$('live').hidden=false;const y=scrollY;if(had)draw();else route();scrollTo(0,had?y:0)}
-    say(`Updated ${new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, ${pl(R.length,'report')}`+(bad.length?`. Could not read Doc ${bad.sort().join(', ')}`:''))
+    say(`Updated ${new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}, ${pl(R.length,'report')}`+(bad.length?'. '+bad.sort((a,b)=>a[0]-b[0]).map(([k,w])=>`Doc ${k}: ${w}`).join('. '):''))
   }catch(e){const m=e instanceof TypeError?'Could not reach the data service. Check your connection.':e.message;if(I.length)say(m+' Showing the last version loaded.');else gate('The data did not load',E(m),true)}
   finally{busy=false}}
 document.addEventListener('click',e=>{const i=e.target.id;if(i=='rf'||i=='ag')load();
