@@ -131,8 +131,13 @@ function sourceOf(text) {
 }
 function typeIn(s) { s = String(s || '').toLowerCase(); return [['Hiring Manager', /hiring manager/], ['Technical', /technical/], ['Leadership', /leadership/], ['Behavioral', /behaviou?ral/], ['Cultural Fit', /cultur/], ['Assessment', /assessment/]].filter(x => x[1].test(s)).map(x => x[0]); }
 
-function readReport(tab) {
-  const B = blocksOf(tab), id = tab.tabProperties?.tabId || '', title = tidy(tab.tabProperties?.title);
+// A tab normally holds one report. If a second report title appears further down, it starts another report.
+function readTab(tab, docId) {
+  const all = blocksOf(tab), cut = all.map((b, i) => i > 4 && b[0] === 'h' && /interview preparation .{0,20}report/i.test(b[1]) ? i : -1).filter(i => i > 0);
+  return [0, ...cut].map((a, i) => readReport(tab, docId, all.slice(a, cut[i]), i)).filter(Boolean);
+}
+function readReport(tab, docId, B = blocksOf(tab), part = 0) {
+  const id = tab.tabProperties?.tabId || '', title = part ? '' : tidy(tab.tabProperties?.title);
   if (B.length < 3) return null;
   const all = B.flatMap(b => b[0] === 't' ? b.slice(1).map(r => r.join(' | ')) : [b[1]]), text = all.join('\n');
   const F = {}; // label -> value
@@ -142,14 +147,21 @@ function readReport(tab) {
   }
   const f = re => { for (const k in F) if (re.test(k)) return F[k]; return ''; };
   const intro = B.slice(0, 5).filter(b => b[0] !== 't').map(b => b[1]).join(' ');
-  const r = {id, title, name: f(/^candidate( name)?$/) || title.replace(/[–_(\d].*$/, '')};
+  const r = {id, doc: docId || '', title, name: f(/^candidate( name)?$/) || title.replace(/[–_(\d].*$/, '')};
   if (/^tab\b/i.test(r.name) || !r.name.trim()) r.name = (intro.match(/(?:—|–|-)\s*([A-Z][A-Za-z ]+?)(?:\s+Role:|$|\s+Interview)/) || [])[1] || title;
   r.name = titleName(r.name.replace(/\(.*$/, ''));
   r.role = f(/^(target |job )?(role|position)/) || (intro.match(/Role:\s*(.+?)\s+(?:Company|Client|Interview)/) || [])[1] || '';
   r.company = (f(/^(target )?(company|client)$/) || (intro.match(/Company:\s*(.+?)\s+(?:Interview|Role)/) || [])[1] || '').replace(/\s*\(.*$/, '');
   if (/^not |closest/i.test(r.company)) r.company = '';
-  r.round = f(/^(requested |scheduled )?(actual )?interview round|^interview type/) || (intro.match(/Interview Round:\s*(.+?)\s+(?:Target|Interview|Scheduled|Date)/) || [])[1] || '';
-  r.dates = [...new Set(Object.keys(F).filter(k => /interview/.test(k) && /date|scheduled/.test(k) && !/mock|chat/.test(k)).concat(Object.keys(F).filter(k => /^(scheduled|target) (date|interview)|^date/.test(k))).map(k => isoDate(F[k])).concat(isoDate((intro.match(/Interview Date:\s*(.{6,20})/) || [])[1] || '')).filter(Boolean))];
+  // "Company and role | DHL, Warehouse Data Analyst" and subtitle lines such as
+  // "Role, Company · Cultural Fit interview, 20 October 2026" or "Hiring Manager Interview | Role | Company | Date"
+  const pairCR = f(/^company (and|&) role/); if (pairCR) { const k = pairCR.indexOf(','); if (k > 0) { r.company = r.company || pairCR.slice(0, k).trim(); r.role = r.role || pairCR.slice(k + 1).trim(); } }
+  const sub = B.slice(0, 4).map(b => b[0] === 't' ? '' : b[1]).find(x => /interview\s*(,|\|)/i.test(x) && isoDate(x)) || '', bits = sub.split(/\s*[|·]\s*/);
+  if (bits.length >= 4 && /interview$/i.test(bits[0])) { r.role = r.role || bits[1]; r.company = r.company || bits[2]; }
+  else if (bits.length >= 2 && !r.role) r.role = bits[0];
+  r.round = f(/^(requested |scheduled )?(actual )?interview round|^interview type|^requested interview$|^interview date and round|^interview (and|&) (round|date)/) || (/interview/i.test(sub) ? bits.find(x => /interview/i.test(x)) : '') || (intro.match(/Interview Round:\s*(.+?)\s+(?:Target|Interview|Scheduled|Date)/) || [])[1] || '';
+  r.dates = [...new Set(Object.keys(F).filter(k => /interview/.test(k) && /date|scheduled|^requested interview$/.test(k) && !/mock|chat|closest|transcript/.test(k)).concat(Object.keys(F).filter(k => /^(scheduled|target) (date|interview)|^date/.test(k))).map(k => isoDate(F[k])).concat(isoDate((intro.match(/Interview Date:\s*(.{6,20})/) || [])[1] || ''))
+    .concat(isoDate(sub)).filter(Boolean))];
   r.trs = [...new Set([...text.matchAll(/#\s?(\d{3,5})\b/g)].map(m => m[1]))];
 
   // Overall match
@@ -178,7 +190,7 @@ function readReport(tab) {
   r.ch = pair(ch); r.mk = pair(mk); r.cov = cov;
   if (!r.ch && !r.mk) { // written as bullets under a heading
     let k = ''; const o = {c: [null, null], m: [null, null]};
-    for (const b of B) { const s = b[1]; if (b[0] === 't') continue; if (/^scenario chats?$/i.test(s)) k = 'c'; else if (/mock interview$/i.test(s)) k = 'm'; else if (k && /^topic coverage:/i.test(s)) o[k][0] = mid(pctOf(s) || [0]); else if (k && /^effectiveness:/i.test(s)) { o[k][1] = mid(pctOf(s) || [0]); k = ''; } }
+    for (const b of B) { const s = b[1]; if (b[0] === 't') continue; if (/^scenario chats?$/i.test(s)) k = 'c'; else if (/mock interview$/i.test(s)) k = 'm'; else if (k && /^topic coverage:/i.test(s)) o[k][0] = pctOf(s) && mid(pctOf(s)); else if (k && /^effectiveness:/i.test(s)) { o[k][1] = pctOf(s) && mid(pctOf(s)); k = ''; } }
     if (o.c[1] != null) r.ch = o.c; if (o.m[1] != null) r.mk = o.m;
   }
   if (!r.eff && ce) r.eff = ce;
@@ -190,6 +202,9 @@ function readReport(tab) {
     if (p) { r.eff = p; break; }
   }
 
+  const notRated = all.some(l => /overall (preparation )?effectiveness/i.test(l) && /not rated/i.test(l)) || B.some(b => b[0] === 't' && /^prepar/i.test(b[1][0]) && b.slice(2).some(x => /^combined/i.test(x[0]) && x.slice(1, 3).every(y => /not rated/i.test(y))));
+  if (notRated) r.eff = null;
+
   // Mock score: the row for this round if there is one, otherwise the score the report repeats most
   const cand = []; for (const l of all) if (/mock/i.test(l) && !/target|aim|at least|retake|\bto \d+[–-]\d+\+?\/100/i.test(l)) { const same_ = typeIn(l).includes(want); for (const m of l.matchAll(/(?<![\d.])(\d{1,3}(?:\.\d)?)(?:[–-](\d{1,3}))?\/100/g)) if (+m[1] <= 100) cand.push([m[2] ? [+m[1], +m[2]] : [+m[1]], same_]); }
   const ofType = cand.filter(x => x[1]); if (ofType.length) cand.splice(0, cand.length, ...ofType);
@@ -199,7 +214,7 @@ function readReport(tab) {
 
   // Was there a real transcript to compare with?
   const ref = f(/transcript/), none = /not available|unavailable|not verified|no .{0,40}transcript/i;
-  r.b = !r.eff && (none.test(ref) || /transcript[^.]{0,80}(is|was|are)? ?(not available|unavailable|missing|not verified|has not been verified)/i.test(text)) ? 'n' : /closest (available |matching |role)|against (transcript )?#\d+ only|vs\.? #\d+\)/i.test(text) ? 'c' : 'm';
+  r.b = !r.eff && (notRated || none.test(ref) || /transcript[^.]{0,80}(is|was|are)? ?(not available|unavailable|missing|not verified|has not been verified)/i.test(text)) ? 'n' : /closest (available |matching |role)|against (transcript )?#\d+ only|vs\.? #\d+\)/i.test(text) ? 'c' : 'm';
 
   // Topics, gaps, strongest and weakest areas
   r.cm = []; // chat topic -> asked in the mock? y / p / n
@@ -207,7 +222,7 @@ function readReport(tab) {
   for (const b of B) {
     if (b[0] !== 't') continue; const H = b[1];
     if (/^(scenario )?chat topic/i.test(H[0])) {
-      const k = H.findIndex(h => /in (the )?(ai )?mock/i.test(h));
+      const k = H.findIndex(h => /in (the )?(ai )?mock|^mock coverage/i.test(h));
       if (k > 0) for (const row of b.slice(2)) { const v = /^part/i.test(row[k]) ? 'p' : /^yes/i.test(row[k]) ? 'y' : /^no\b/i.test(row[k]) ? 'n' : ''; if (v && row[0]) r.cm.push([row[0], v]); }
       continue;
     }
@@ -217,12 +232,28 @@ function readReport(tab) {
       const pi = H.findIndex(h => /^practi[cs]ed in/i.test(h)), given = x => pi < 0 ? '' : /^both|chat (and|&|\+) mock/i.test(x) ? 'B' : /^(scenario )?chat/i.test(x) ? 'C' : /^(ai )?mock/i.test(x) ? 'M' : /^(neither|none|not practi)/i.test(x) ? 'N' : '';
       b[0] = 'm'; b.splice(1, 0, mi);
       for (const row of b.slice(3)) { const s = status(row[mi]); r.cnt[s]++; r.tp.push([row[0], given(row[pi]) || sourceOf(ev.map(i => /mock/i.test(H[i]) && !/chat|scenario/i.test(H[i]) && row[i] ? 'Mock: ' + row[i] : row[i]).join(' ')), s]); row.push(s); }
-    } else if (/^(Identified )?Gap/i.test(H[0])) for (const row of b.slice(2)) r.gaps.push({g: row[0], m: row.length > 2 ? row[1] : '', f: row[row.length - 1]});
+    } else {
+      const gi = /^(Identified )?Gap/i.test(H[0]) ? 0 : /^priority/i.test(H[0]) && /^gap/i.test(H[1] || '') ? 1 : -1, both = /evidence/i.test(H[gi] || '');
+      if (gi >= 0) for (const row of b.slice(2)) {
+        let g = row[gi], m = row.length > gi + 2 ? row[gi + 1] : '';
+        if (both) { const k = g.match(/^(.{4,70}?)(?::\s+|\s+\()(.+)$/); if (k) { g = k[1]; m = k[2].includes('(') ? k[2] : k[2].replace(/\)$/, ''); } }
+        r.gaps.push({g, m, f: row[row.length - 1]});
+      }
+    }
+  }
+  // No Match Type column: use the first topic table that has a chat column and a mock column.
+  if (!r.tp.length) for (const b of B) {
+    if (b[0] !== 't' || !/topic/i.test(b[1][0])) continue;
+    const c = b[1].findIndex((h, i) => i && /chat/i.test(h)), m = b[1].findIndex((h, i) => i && /mock/i.test(h)); if (c < 0 || m < 0) continue;
+    const did = x => !!x && !/^(none|no\b|not (found|practi|covered))/i.test(x);
+    for (const row of b.slice(2)) { const p = did(row[c]), q = did(row[m]); r.cnt.u++; r.tp.push([row[0].replace(/^T\d+\s+/, ''), p && q ? 'B' : p ? 'C' : q ? 'M' : 'N', 'u']); }
+    break;
   }
   const under = re => { const i = B.findIndex(b => b[0] === 'h' && re.test(b[1])); if (i < 0) return ''; for (const b of B.slice(i + 1)) { if (b[0] === 'h') break; if (b[0] === 't') return b[2]?.[0] || ''; if (b[0] === 'l') return b[1].split(/[:.]/)[0]; } return ''; };
   const covered = B.filter(b => b[0] === 'm').flatMap(b => b.slice(3)).filter(x => x.at(-1) === 'c').map(x => x[0]);
-  r.best = f(/^strongest/) || under(/strength/i) || covered.slice(0, 2).join('; ') || 'Not stated';
-  r.gap = f(/^most important|^major preparation gap|^primary gap/) || r.gaps[0]?.g || under(/gaps/i).replace(/^Gap \d+$/, '') || 'Not stated';
+  const real = x => /^(not (confirmed|rated|available|verified|assess)|cannot|unknown)/i.test(x) ? '' : x;
+  r.best = real(f(/^strongest/)) || under(/strength/i) || covered.slice(0, 2).join('; ') || 'Not stated';
+  r.gap = real(f(/^most important|^major preparation gap|^primary gap/)) || r.gaps[0]?.g || under(/gaps/i).replace(/^Gap \d+$/, '') || 'Not stated';
   const con = B.findLastIndex(b => b[0] !== 't' && b[0] !== 'm' && /overall conclusion|final conclusion|final assessment|overall evaluation|final evaluation|conclusion/i.test(b[1]));
   let v = con < 0 ? '' : B.slice(con).map(b => b[0] === 'p' ? b[1].replace(/^(Overall|Final) (Conclusion|Assessment)\s*:?\s*/i, '') : '').find(s => s.length > 40) || '';
   if (!v) v = B.filter(b => b[0] === 'p' && b[1].length > 60).at(-1)?.[1] || '';
@@ -239,19 +270,23 @@ function readReport(tab) {
 /* ---------- Join ---------- */
 const words = s => new Set(tidy(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(' ').filter(w => w.length > 1));
 const overlap = (a, b) => { const x = words(a), y = words(b); let n = 0; x.forEach(w => y.has(w) && n++); return n / Math.max(1, Math.min(x.size, y.size)); };
-const tabId = u => (String(u || '').match(/[?&#]tab=(t\.[\w-]+)/) || [])[1] || '';
-function build(sheetJson, docJson, docId) {
-  const I = readSheet(sheetJson), reps = tabList(docJson.tabs).map(readReport).filter(Boolean), pairs = [];
+const tabId = u => (String(u || '').match(/[?&#]tab=(t\.[\w-]+)/) || [])[1] || '', docIn = u => (String(u || '').match(/\/document\/d\/([\w-]+)/) || [])[1] || '';
+// Tab ids such as t.0 repeat in every Doc, so the Doc has to match too.
+const sameTab = (u, r) => !!tabId(u) && tabId(u) === r.id && (!docIn(u) || !r.doc || docIn(u) === r.doc);
+// docs: [{docId, tabs}, ...], or one Doc and its id
+function build(sheetJson, docs, docId) {
+  const list = Array.isArray(docs) ? docs : [{docId, tabs: docs.tabs}];
+  const I = readSheet(sheetJson), reps = list.flatMap(d => tabList(d.tabs).flatMap(t => readTab(t, d.docId))), pairs = [];
   reps.forEach((r, ri) => I.forEach((x, xi) => {
     if (overlap(r.name, x.s) < .75) return;
     const role = overlap(r.role, x.r), types = typeIn(r.round), near = Math.min(99, ...r.dates.map(d => dayGap(d, x.d)));
     const co = r.company && x.c ? overlap(r.company, x.c) : null;
     if (co === 0 && role < .7) return; if (role < .4 && r.role) return;
-    const linked = tabId(x.link) === r.id || (x.tr && r.trs[0] === x.tr);
+    const linked = sameTab(x.link, r) || (x.tr && r.trs[0] === x.tr);
     if (types.length && !types.includes(x.t) && !linked) return;
     let p = role * 3 + (near === 0 ? 5 : near <= 2 ? 2 : near <= 7 ? 0 : -4) + (types[0] === x.t ? 3 : types.includes(x.t) ? 2 : -3) + (co ? 2 : co === 0 ? -4 : 0);
     if (x.tr && r.trs[0] === x.tr) p += 4; else if (x.tr && r.trs.includes(x.tr)) p += 1;
-    if (tabId(x.link) === r.id) p += 4; if (x.done || x.by) p += 1;
+    if (sameTab(x.link, r)) p += 4; if (x.done || x.by) p += 1;
     if (p >= 6) pairs.push([p, ri, xi]);
   }));
   pairs.sort((a, b) => b[0] - a[0]);
@@ -265,7 +300,7 @@ function build(sheetJson, docJson, docId) {
     if (r.b === 'm' && x && r.dates.length && !r.dates.includes(x.d)) r.b = 'd'; else if (r.b === 'm' && r.dates.length > 1) r.b = 'd';
     if (!r.gaps.length) r.gaps = [{g: r.gap, m: '', f: ''}];
     r.gaps.forEach(g => G.push({rep: i, ...g, th: THEMES.map((t, k) => t[1].test(g.g + ' ' + g.m) ? k : -1).filter(k => k >= 0)}));
-    const o = {id: i, ...base, link: `https://docs.google.com/document/d/${docId}/edit?tab=${r.id}`, tab: r.id};
+    const o = {id: i, ...base, link: `https://docs.google.com/document/d/${r.doc}/edit?tab=${r.id}`, tab: r.id};
     if (alt) o.alt = 1; for (const k of ['eff', 'cov', 'b', 'mock', 'best', 'gap', 'v', 'cnt', 'ch', 'mk', 'tp', 'cm', 'body', 'late', 'off', 'wrong']) o[k] = r[k]; R.push(o);
   });
   I.forEach(x => { if (x.rep == null && (x.done || x.by)) x.note = (x.note ? x.note + '. ' : '') + (x.done ? 'Marked done, but no matching report was found in the document.' : 'A reviewer is assigned, but no matching report was found in the document.'); delete x.link; delete x.done; });
