@@ -212,6 +212,8 @@ function readReport(tab, docId, B = blocksOf(tab), part = 0) {
 
   // Mock score: the row for this round if there is one, otherwise the score the report repeats most
   const cand = []; for (const l of all) if (/mock/i.test(l) && !/target|aim|at least|retake|\bto \d+[–-]\d+\+?\/100/i.test(l)) { const same_ = typeIn(l).includes(want); for (const m of l.matchAll(/(?<![\d.])(\d{1,3}(?:\.\d)?)(?:[–-](\d{1,3}))?\/100/g)) if (+m[1] <= 100) cand.push([m[2] ? [+m[1], +m[2]] : [+m[1]], same_]); }
+  // Newer reports write "score 81" without /100
+  if (!cand.length) for (const l of all) if (/mock/i.test(l) && !/target|aim|at least|threshold/i.test(l)) for (const m of l.matchAll(/\bscored?\b(?: of| was)?:?\s*(\d{2,3})\b(?!\s*(?:%|[–-]\s*\d))/gi)) if (+m[1] <= 100) cand.push([[+m[1]], typeIn(l).includes(want)]);
   const ofType = cand.filter(x => x[1]); if (ofType.length) cand.splice(0, cand.length, ...ofType);
   const tally = {}; cand.forEach(([v, s_]) => { const k = v.join(); tally[k] = (tally[k] || 0) + (s_ ? 1.5 : 1); });
   const best = Object.entries(tally).sort((a, b) => b[1] - a[1] || mid(b[0].split(',').map(Number)) - mid(a[0].split(',').map(Number)))[0];
