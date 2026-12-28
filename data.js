@@ -202,6 +202,11 @@ function readReport(tab, docId, B = blocksOf(tab), part = 0) {
     if (p) { r.eff = p; break; }
   }
 
+  // "15% topic coverage / 34–42% effectiveness": the second number is the rating
+  for (const l of lines) if (/^(overall|combined) (preparation )?effectiveness/i.test(l.replace(/^[-\s]+/, ''))) {
+    const m = l.match(/coverage\W{0,6}[^|%\d]{0,12}(\d{1,3}(?:\s*[–-]\s*\d{1,3})?\s*%)\s*(?:activity |overall |preparation )?effectiveness/i), p = m && pctOf(m[1]);
+    if (p) { r.eff = p; break; }
+  }
   const notRated = all.some(l => /overall (preparation )?effectiveness/i.test(l) && /not rated/i.test(l)) || B.some(b => b[0] === 't' && /^prepar/i.test(b[1][0]) && b.slice(2).some(x => /^combined/i.test(x[0]) && x.slice(1, 3).every(y => /not rated/i.test(y))));
   if (notRated) r.eff = null;
 
@@ -215,6 +220,9 @@ function readReport(tab, docId, B = blocksOf(tab), part = 0) {
   // Was there a real transcript to compare with?
   const ref = f(/transcript/), none = /not available|unavailable|not verified|no .{0,40}transcript/i;
   r.b = !r.eff && (notRated || none.test(ref) || /transcript[^.]{0,80}(is|was|are)? ?(not available|unavailable|missing|not verified|has not been verified)/i.test(text)) ? 'n' : /closest (available |matching |role)|against (transcript )?#\d+ only|vs\.? #\d+\)/i.test(text) ? 'c' : 'm';
+
+  // Why a report has no rating: a similar transcript exists (it could be rated), no transcript, or no percentage found
+  r.nr = r.eff ? '' : r.b !== 'n' ? 'blank' : /closest[^.|]{0,60}(transcript|#\d)|closest (available|matching|record)|reference only|provisional/i.test(text) ? 'close' : 'none';
 
   // Topics, gaps, strongest and weakest areas
   r.cm = []; // chat topic -> asked in the mock? y / p / n
@@ -301,7 +309,7 @@ function build(sheetJson, docs, docId) {
     if (!r.gaps.length) r.gaps = [{g: r.gap, m: '', f: ''}];
     r.gaps.forEach(g => G.push({rep: i, ...g, th: THEMES.map((t, k) => t[1].test(g.g + ' ' + g.m) ? k : -1).filter(k => k >= 0)}));
     const o = {id: i, ...base, link: `https://docs.google.com/document/d/${r.doc}/edit?tab=${r.id}`, tab: r.id};
-    if (alt) o.alt = 1; for (const k of ['eff', 'cov', 'b', 'mock', 'best', 'gap', 'v', 'cnt', 'ch', 'mk', 'tp', 'cm', 'body', 'late', 'off', 'wrong']) o[k] = r[k]; R.push(o);
+    if (alt) o.alt = 1; for (const k of ['eff', 'cov', 'b', 'mock', 'best', 'gap', 'v', 'cnt', 'ch', 'mk', 'tp', 'cm', 'body', 'late', 'off', 'wrong', 'nr']) o[k] = r[k]; R.push(o);
   });
   I.forEach(x => { if (x.rep == null && (x.done || x.by)) x.note = (x.note ? x.note + '. ' : '') + (x.done ? 'Marked done, but no matching report was found in the document.' : 'A reviewer is assigned, but no matching report was found in the document.'); delete x.link; delete x.done; });
   return {I, R, G};
